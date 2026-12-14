@@ -25,8 +25,8 @@ export default function ActivityPage() {
     const fn = t.log[l.action];
     let text = fn ? fn(m) : l.action;
     if (typeof m.amount === "number") text += ` — ${fmt.money(m.amount)}`;
-    if (typeof m.member === "string" && /^(bazar|deposit)\./.test(l.action)) text += ` (${m.member})`;
-    if (typeof m.date === "string" && /^(bazar|deposit|meal)\./.test(l.action)) text += `, ${fmt.date(m.date)}`;
+    if (typeof m.member === "string" && /^(bazar|deposit|refund)\./.test(l.action)) text += ` (${m.member})`;
+    if (typeof m.date === "string" && /^(bazar|deposit|refund|meal)\./.test(l.action)) text += `, ${fmt.date(m.date)}`;
     if (typeof m.reason === "string") text += ` · ${t.entries.reason}: ${m.reason}`;
     return text;
   }

@@ -67,6 +67,7 @@ export interface MemberRow {
   sharedCost: number;
   totalCost: number;
   deposit: number;
+  refund: number;
   carryIn: number;
   balance: number;
   finalBalance: number | null;
@@ -84,6 +85,7 @@ export interface Summary {
     bazar: number;
     sharedCost: number;
     deposit: number;
+    refund: number;
     carryIn: number;
     totalCost: number;
     cashInHand: number;
@@ -133,6 +135,7 @@ export interface Entry {
   items?: string | null;
   receiptUrl?: string | null;
   note?: string | null;
+  type?: "DEPOSIT" | "REFUND";
 }
 
 export interface MemberListRow {

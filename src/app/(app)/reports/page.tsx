@@ -9,6 +9,7 @@ import { useMess } from "@/lib/mess";
 import { useSummary } from "@/lib/hooks";
 import type { Summary } from "@/lib/types";
 import { FixedMealFields } from "@/components/FixedMealFields";
+import { SettlePanel } from "@/components/Settle";
 import { useTheme } from "@/lib/theme";
 import { Button, ErrorBox, Field, Input, Loading, Modal, Money, PageHeader, Panel, Segmented, Select, cx, useFeedback } from "@/components/ui";
 
@@ -187,6 +188,8 @@ function ReportsInner() {
 
       {!s ? <Loading /> : <ReportSheet ref={sheetRef} s={s} />}
 
+      {isAdmin ? <SettlePanel /> : null}
+
       {newOpen && latest ? (
         <NewMonthModal
           onClose={() => setNewOpen(false)}
@@ -261,7 +264,7 @@ function ReportSheet({ s, ref }: { s: Summary; ref: React.Ref<HTMLDivElement> })
       ) : null}
 
       <div className="scroll-x mt-6">
-        <table className="w-full min-w-[760px] text-left text-[14px]">
+        <table className="w-full min-w-[820px] text-left text-[14px]">
           <thead>
             <tr className="border-b border-line bg-surface-2 text-[12.5px] text-ink-2">
               <th className="rounded-l-xl px-3 py-2.5 font-semibold">{R.colName}</th>
@@ -272,6 +275,7 @@ function ReportSheet({ s, ref }: { s: Summary; ref: React.Ref<HTMLDivElement> })
               <th className="px-2 py-2.5 text-right font-semibold">{R.colShared}</th>
               <th className="px-2 py-2.5 text-right font-semibold">{R.colCarry}</th>
               <th className="px-2 py-2.5 text-right font-semibold">{R.colDeposit}</th>
+              <th className="px-2 py-2.5 text-right font-semibold">{R.colRefund}</th>
               <th className="rounded-r-xl px-3 py-2.5 text-right font-semibold">{R.colBalance}</th>
             </tr>
           </thead>
@@ -289,6 +293,7 @@ function ReportSheet({ s, ref }: { s: Summary; ref: React.Ref<HTMLDivElement> })
                 <td className="px-2 py-2.5 text-right tabular">{fmt.money(m.sharedCost)}</td>
                 <td className="px-2 py-2.5 text-right tabular">{fmt.money(m.carryIn, { sign: true })}</td>
                 <td className="px-2 py-2.5 text-right tabular">{fmt.money(m.deposit)}</td>
+                <td className={cx("px-2 py-2.5 text-right tabular", m.refund ? "text-due" : "")}>{m.refund ? fmt.money(-m.refund) : fmt.money(0)}</td>
                 <td className="px-3 py-2.5 text-right">
                   <Money value={m.balance} sign className="font-bold" />
                   <span className="block text-[11.5px] text-ink-3">{m.balance < -0.005 ? R.duePay : m.balance > 0.005 ? R.plusGet : ""}</span>
@@ -306,6 +311,7 @@ function ReportSheet({ s, ref }: { s: Summary; ref: React.Ref<HTMLDivElement> })
               <td className="px-2 py-3 text-right tabular">{fmt.money(s.totals.sharedCost)}</td>
               <td className="px-2 py-3 text-right tabular">{fmt.money(s.totals.carryIn, { sign: true })}</td>
               <td className="px-2 py-3 text-right tabular">{fmt.money(s.totals.deposit)}</td>
+              <td className={cx("px-2 py-3 text-right tabular", s.totals.refund ? "text-due" : "")}>{s.totals.refund ? fmt.money(-s.totals.refund) : fmt.money(0)}</td>
               <td className="px-3 py-3 text-right text-sm">
                 {s.totals.totalDue > 0.005 ? <span className="block text-due">{fmt.money(-s.totals.totalDue)}</span> : null}
                 {s.totals.totalPlus > 0.005 ? <span className="block text-plus">{fmt.money(s.totals.totalPlus, { sign: true })}</span> : null}

@@ -6,12 +6,14 @@ import { useI18n } from "@/lib/i18n";
 import { useMess } from "@/lib/mess";
 import { useSummary } from "@/lib/hooks";
 import { Badge, Button, ErrorBox, Loading, Money, Panel, cx } from "@/components/ui";
+import { useSettle } from "@/components/Settle";
 
 export default function DashboardPage() {
   const { t, fmt } = useI18n();
   const { user } = useAuth();
   const { detail, month, isAdmin, months } = useMess();
   const { data: s, error, mutate } = useSummary();
+  const settle = useSettle();
   const D = t.dashboard;
 
   if (!months.length) return null;
@@ -90,6 +92,15 @@ export default function DashboardPage() {
               <p className="mt-1 text-[15px] text-ink-2">
                 {balTone === "due" ? D.dueHint(fmt.money(-bal)) : balTone === "plus" ? D.plusHint(fmt.money(bal)) : null}
               </p>
+              {balTone === "plus" && !closed && bal >= 0.5 ? (
+                <button
+                  type="button"
+                  onClick={() => settle.go("refund", me.membershipId, bal)}
+                  className="mt-3 inline-flex h-9 items-center gap-1.5 rounded-xl bg-plus px-3 text-sm font-semibold text-white dark:text-[#06140f]"
+                >
+                  {t.entries.askRefund(fmt.money(bal))}
+                </button>
+              ) : null}
             </div>
             <dl className="grid grid-cols-2 gap-px bg-line sm:grid-cols-3">
               {[
@@ -97,7 +108,7 @@ export default function DashboardPage() {
                 [D.myGuests, fmt.num(me.guestMeals)],
                 [D.mealRate, fmt.money(s.mealRate)],
                 [D.myCost, fmt.money(me.totalCost)],
-                [D.myDeposit, fmt.money(me.deposit)],
+                [D.myDeposit, me.refund ? `${fmt.money(me.deposit)} − ${fmt.money(me.refund)}` : fmt.money(me.deposit)],
                 [D.carryIn, fmt.money(me.carryIn, { sign: true })],
               ].map(([k, v]) => (
                 <div key={k} className="bg-surface px-5 py-3.5">
@@ -170,6 +181,7 @@ export default function DashboardPage() {
             [D.totalDeposit, fmt.money(s.totals.deposit)],
             [D.cashInHand, fmt.money(s.totals.cashInHand, { sign: true })],
             ...(s.totals.sharedCost ? [[D.otherCosts, fmt.money(s.totals.sharedCost)]] : []),
+            ...(s.totals.refund ? [[D.totalRefund, fmt.money(-s.totals.refund)]] : []),
           ].map(([k, v]) => (
             <div key={k} className="rounded-2xl border border-line bg-surface p-4">
               <dt className="text-sm text-ink-3">{k}</dt>
@@ -210,7 +222,10 @@ export default function DashboardPage() {
                     {m.guestMeals ? <span className="block text-[12px] text-ink-3">{t.meal.guest} {fmt.num(m.guestMeals)}</span> : null}
                   </td>
                   <td className="px-3 py-3 text-right tabular">{fmt.money(m.totalCost)}</td>
-                  <td className="px-3 py-3 text-right tabular">{fmt.money(m.deposit)}</td>
+                  <td className="px-3 py-3 text-right tabular">
+                    {fmt.money(m.deposit)}
+                    {m.refund ? <span className="block text-[12px] text-due">{t.entries.refund} {fmt.money(-m.refund)}</span> : null}
+                  </td>
                   <td className="px-5 py-3 text-right font-semibold">
                     <Money value={m.balance} sign />
                   </td>

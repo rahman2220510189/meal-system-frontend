@@ -204,7 +204,7 @@ export function PageHeader({ title, body, actions }: { title: ReactNode; body?: 
         <h1 className="font-display text-[28px] leading-tight font-bold text-ink sm:text-[32px]">{title}</h1>
         {body ? <p className="mt-1.5 text-ink-2">{body}</p> : null}
       </div>
-      {actions ? <div className="flex flex-wrap gap-2">{actions}</div> : null}
+      {actions ? <div className="flex shrink-0 flex-wrap gap-2">{actions}</div> : null}
     </header>
   );
 }

@@ -8,6 +8,7 @@ import { useMess } from "@/lib/mess";
 import { useSummary } from "@/lib/hooks";
 import type { MemberListRow } from "@/lib/types";
 import { Badge, Button, Empty, ErrorBox, Loading, Modal, Money, PageHeader, Panel, cx, useFeedback } from "@/components/ui";
+import { SettleButton } from "@/components/Settle";
 
 export default function MembersPage() {
   const { t, fmt } = useI18n();
@@ -188,7 +189,10 @@ export default function MembersPage() {
                           {m.approvedAt ? M.joined(fmt.date(m.approvedAt.slice(0, 10))) : null}
                         </p>
                       </div>
-                      {bal !== undefined ? <Money value={bal} sign className="font-display text-lg font-bold" /> : null}
+                      <div className="flex flex-col items-end gap-1 sm:flex-row sm:items-center sm:gap-3">
+                        {bal !== undefined ? <Money value={bal} sign className="font-display text-lg font-bold" /> : null}
+                        {isAdmin && bal !== undefined && summary.data?.month.status === "OPEN" ? <SettleButton membershipId={m.membershipId} balance={bal} /> : null}
+                      </div>
                       {isAdmin && !isMe ? (
                         <div className="relative">
                           <button onClick={() => setMenu(menu === m.membershipId ? null : m.membershipId)} className="grid size-9 place-items-center rounded-lg text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label={t.common.actions} aria-haspopup="menu" aria-expanded={menu === m.membershipId}>

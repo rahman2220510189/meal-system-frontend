@@ -74,10 +74,10 @@ To get on Google, submit `https://your-site.vercel.app/sitemap.xml` in Search Co
 | `/join/[code]` | Join link |
 | `/dashboard` | My balance, meal rate, today's headcount, everyone's balances |
 | `/meals` | Daily meals and guests, change many days at once |
-| `/bazar`, `/deposits` | Bazar and deposits, approvals, bazar duty |
+| `/bazar`, `/deposits` | Bazar, deposits and refunds, approvals, bazar duty |
 | `/costs` | Other costs like maid and gas |
-| `/members` | Join code, requests, make admin, remove |
-| `/reports` | Full monthly account, charts, PDF/image, close month, new month |
+| `/members` | Join code, requests, make admin, remove, settle up |
+| `/reports` | Full monthly account with refunds, charts, PDF/image, close month, new month, settle up |
 | `/activity` | Who changed what |
 | `/settings` | Mess and month rules (admin) |
 | `/profile` | Name, phone, password, language, theme |

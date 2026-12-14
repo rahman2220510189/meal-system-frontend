@@ -1,19 +1,42 @@
 "use client";
-import { Suspense, useMemo, useRef, useState } from "react";
-import { useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import useSWR, { useSWRConfig } from "swr";
-import { Camera, Check, ExternalLink, HandCoins, ImageIcon, Pencil, Plus, ShoppingBasket, Trash2, X } from "lucide-react";
-import { api } from "@/lib/api";
+import { AlertTriangle, ArrowDownLeft, Camera, Check, ExternalLink, HandCoins, ImageIcon, Pencil, Plus, ShoppingBasket, Trash2, Undo2, X } from "lucide-react";
+import { api, ApiError } from "@/lib/api";
 import { useErrorText, useI18n, dhakaNow } from "@/lib/i18n";
 import { useMess } from "@/lib/mess";
 import type { Entry } from "@/lib/types";
-import { Button, Empty, ErrorBox, Field, Input, Loading, Modal, Money, PageHeader, Panel, Segmented, Select, StatusBadge, Textarea, cx, useFeedback } from "./ui";
+import { Badge, Button, Empty, ErrorBox, Field, Input, Loading, Modal, Money, PageHeader, Panel, Segmented, Select, StatusBadge, Textarea, cx, useFeedback } from "./ui";
 import { DutyPanel } from "./DutyPanel";
 import { useSummary } from "@/lib/hooks";
 import { useAuth } from "@/lib/auth";
 
 type Kind = "bazar" | "deposit";
 type Filter = "ALL" | "PENDING" | "APPROVED" | "REJECTED";
+type MoneyType = "DEPOSIT" | "REFUND";
+type TypeFilter = "ALL" | MoneyType;
+type Editing = { entry: Entry | null; type: MoneyType; memberId?: string; amount?: string };
+
+const isRefund = (e: Entry) => e.type === "REFUND";
+
+/**
+ * What a member can still be refunded: their balance now, minus their other refunds still
+ * waiting for approval. An approved refund being edited is added back. Mirrors the server rule.
+ */
+function refundRoom(balance: number, entries: Entry[], memberId: string, editing?: Entry | null) {
+  const pending = entries
+    .filter((e) => isRefund(e) && e.status === "PENDING" && e.membershipId === memberId && e.id !== editing?.id)
+    .reduce((s, e) => s + e.amount, 0);
+  const own = editing && isRefund(editing) && editing.status === "APPROVED" && editing.membershipId === memberId ? editing.amount : 0;
+  return Math.round((balance + own - pending) * 100) / 100;
+}
+
+/** The server's REFUND_TOO_LARGE error, if that is what this is. */
+function refundTooLarge(err: unknown): { available: number; balance: number; canForce: boolean } | null {
+  if (err instanceof ApiError && err.code === "REFUND_TOO_LARGE") return err.details as { available: number; balance: number; canForce: boolean };
+  return null;
+}
 
 function EntriesInner({ kind }: { kind: Kind }) {
   const { t, fmt } = useI18n();
@@ -22,13 +45,16 @@ function EntriesInner({ kind }: { kind: Kind }) {
   const { messId, month, detail, isAdmin } = useMess();
   const { mutate: globalMutate } = useSWRConfig();
   const params = useSearchParams();
+  const router = useRouter();
   const initialFilter = (params.get("filter") as Filter) || "ALL";
   const [filter, setFilter] = useState<Filter>(["ALL", "PENDING", "APPROVED", "REJECTED"].includes(initialFilter) ? initialFilter : "ALL");
   const [tab, setTab] = useState<"list" | "duty">("list");
   const path = kind === "bazar" ? "bazar" : "deposits";
   const key = messId && month ? `/api/messes/${messId}/months/${month.id}/${path}` : null;
   const { data, error, mutate } = useSWR<{ entries: Entry[] }>(key);
-  const [editing, setEditing] = useState<Entry | "new" | null>(null);
+  const [editing, setEditing] = useState<Editing | null>(null);
+  const [typeFilter, setTypeFilter] = useState<TypeFilter>("ALL");
+  const summary = useSummary();
   const [rejecting, setRejecting] = useState<Entry | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const open = month?.status === "OPEN";
@@ -37,10 +63,27 @@ function EntriesInner({ kind }: { kind: Kind }) {
   const E = t.entries;
 
   const entries = useMemo(() => data?.entries ?? [], [data]);
-  const shown = filter === "ALL" ? entries : entries.filter((e) => e.status === filter);
-  const totalApproved = entries.filter((e) => e.status === "APPROVED").reduce((s, e) => s + e.amount, 0);
-  const totalPending = entries.filter((e) => e.status === "PENDING").reduce((s, e) => s + e.amount, 0);
+  const shown = entries
+    .filter((e) => filter === "ALL" || e.status === filter)
+    .filter((e) => typeFilter === "ALL" || (e.type ?? "DEPOSIT") === typeFilter);
+  const approved = entries.filter((e) => e.status === "APPROVED");
+  const totalApproved = approved.filter((e) => !isRefund(e)).reduce((s, e) => s + e.amount, 0);
+  const totalRefunded = approved.filter(isRefund).reduce((s, e) => s + e.amount, 0);
+  const pendingIn = entries.filter((e) => e.status === "PENDING" && !isRefund(e)).reduce((s, e) => s + e.amount, 0);
+  const pendingOut = entries.filter((e) => e.status === "PENDING" && isRefund(e)).reduce((s, e) => s + e.amount, 0);
   const countPending = entries.filter((e) => e.status === "PENDING").length;
+  const newEntry = (type: MoneyType = "DEPOSIT") => setEditing({ entry: null, type });
+
+  // "Settle up" links open the form ready to go: /deposits?new=refund&member=<id>&amount=800
+  const prefilled = useRef(false);
+  useEffect(() => {
+    if (prefilled.current || kind !== "deposit" || !open) return;
+    const n = params.get("new");
+    if (n !== "refund" && n !== "deposit") return;
+    prefilled.current = true;
+    setEditing({ entry: null, type: n === "refund" ? "REFUND" : "DEPOSIT", memberId: params.get("member") ?? undefined, amount: params.get("amount") ?? undefined });
+    router.replace("/deposits"); // a reload should not open the form again
+  }, [params, kind, open, router]);
 
   function refreshAll() {
     mutate();
@@ -56,8 +99,22 @@ function EntriesInner({ kind }: { kind: Kind }) {
     }
     setBusyId(e.id);
     try {
-      if (action === "approve") await api(`/api/messes/${messId}/${path}/${e.id}/approve`, { method: "POST" });
-      else await api(`/api/messes/${messId}/${path}/${e.id}`, { method: "DELETE" });
+      if (action === "approve") {
+        try {
+          await api(`/api/messes/${messId}/${path}/${e.id}/approve`, { method: "POST", body: {} });
+        } catch (err) {
+          const over = refundTooLarge(err);
+          if (!over?.canForce) throw err;
+          const ok = await confirm({
+            title: E.refundForceTitle,
+            body: E.refundForceBody(e.memberName, fmt.money(Math.max(0, over.balance)), fmt.money(e.amount - over.balance)),
+            confirmText: E.refundForceOk,
+            danger: true,
+          });
+          if (!ok) return;
+          await api(`/api/messes/${messId}/${path}/${e.id}/approve`, { method: "POST", body: { force: true } });
+        }
+      } else await api(`/api/messes/${messId}/${path}/${e.id}`, { method: "DELETE" });
       toast(action === "approve" ? E.approvedToast : E.deletedToast);
       refreshAll();
     } catch (err) {
@@ -76,9 +133,16 @@ function EntriesInner({ kind }: { kind: Kind }) {
         body={kind === "bazar" ? E.bazarBody : E.depositBody}
         actions={
           open && tab === "list" ? (
-            <Button variant="accent" icon={<Plus className="size-4" />} onClick={() => setEditing("new")}>
-              {kind === "bazar" ? E.addBazar : E.addDeposit}
-            </Button>
+            <>
+              <Button variant="accent" icon={<Plus className="size-4" />} onClick={() => newEntry("DEPOSIT")}>
+                {kind === "bazar" ? E.addBazar : E.addDeposit}
+              </Button>
+              {kind === "deposit" ? (
+                <Button variant="outline" icon={<Undo2 className="size-4" />} onClick={() => newEntry("REFUND")}>
+                  {E.addRefund}
+                </Button>
+              ) : null}
+            </>
           ) : null
         }
       />
@@ -99,20 +163,45 @@ function EntriesInner({ kind }: { kind: Kind }) {
         <DutyPanel />
       ) : (
         <>
-          <div className="mb-4 grid grid-cols-2 gap-3 sm:max-w-md">
+          <div className={cx("mb-4 grid gap-3", kind === "deposit" ? "grid-cols-2 sm:max-w-2xl sm:grid-cols-3" : "grid-cols-2 sm:max-w-md")}>
             <div className="rounded-2xl border border-line bg-surface p-4">
-              <p className="text-sm text-ink-3">{E.totalApproved}</p>
+              <p className="text-sm text-ink-3">{kind === "deposit" ? E.filterDeposits : E.totalApproved}</p>
               <p className="font-display text-2xl font-bold tabular">{fmt.money(totalApproved)}</p>
             </div>
+            {kind === "deposit" ? (
+              <div className="rounded-2xl border border-line bg-surface p-4">
+                <p className="text-sm text-ink-3">{E.filterRefunds}</p>
+                <p className="font-display text-2xl font-bold tabular text-due">{fmt.money(-totalRefunded)}</p>
+              </div>
+            ) : null}
             <div className="rounded-2xl border border-line bg-surface p-4">
               <p className="text-sm text-ink-3">
                 {E.totalPending} {countPending ? `(${fmt.int(countPending)})` : ""}
               </p>
-              <p className="font-display text-2xl font-bold tabular text-turmeric-ink">{fmt.money(totalPending)}</p>
+              {kind === "deposit" && pendingOut ? (
+                <p className="font-display text-xl font-bold leading-tight tabular text-turmeric-ink">
+                  {pendingIn ? <span className="block">{fmt.money(pendingIn, { sign: true })}</span> : null}
+                  <span className="block">{fmt.money(-pendingOut)}</span>
+                </p>
+              ) : (
+                <p className="font-display text-2xl font-bold tabular text-turmeric-ink">{fmt.money(pendingIn)}</p>
+              )}
             </div>
           </div>
 
-          <div className="scroll-x -mx-4 mb-3 px-4">
+          <div className="scroll-x -mx-4 mb-3 flex gap-2 px-4">
+            {kind === "deposit" ? (
+              <Segmented
+                size="sm"
+                value={typeFilter}
+                onChange={setTypeFilter}
+                options={[
+                  { value: "ALL" as TypeFilter, label: t.common.all },
+                  { value: "DEPOSIT" as TypeFilter, label: E.filterDeposits },
+                  { value: "REFUND" as TypeFilter, label: E.filterRefunds },
+                ]}
+              />
+            ) : null}
             <Segmented
               size="sm"
               value={filter}
@@ -135,7 +224,7 @@ function EntriesInner({ kind }: { kind: Kind }) {
                 title={entries.length ? E.emptyFiltered : kind === "bazar" ? E.emptyBazar : E.emptyDeposit}
                 action={
                   !entries.length && open ? (
-                    <Button variant="accent" icon={<Plus className="size-4" />} onClick={() => setEditing("new")}>
+                    <Button variant="accent" icon={<Plus className="size-4" />} onClick={() => newEntry("DEPOSIT")}>
                       {kind === "bazar" ? E.addBazar : E.addDeposit}
                     </Button>
                   ) : null
@@ -155,6 +244,11 @@ function EntriesInner({ kind }: { kind: Kind }) {
                       <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-2">
                           <p className="font-semibold">{e.memberName}</p>
+                          {isRefund(e) ? (
+                            <Badge tone="due">
+                              <ArrowDownLeft className="size-3.5" /> {E.refund}
+                            </Badge>
+                          ) : null}
                           <StatusBadge status={e.status} />
                         </div>
                         {e.items || e.note ? <p className="mt-0.5 text-[15px] text-ink-2">{e.items || e.note}</p> : null}
@@ -173,7 +267,7 @@ function EntriesInner({ kind }: { kind: Kind }) {
                         ) : null}
                       </div>
                       <p className="font-display text-xl font-bold sm:order-last sm:w-32 sm:text-right">
-                        <Money value={e.amount} />
+                        {kind === "deposit" ? <Money value={isRefund(e) ? -e.amount : e.amount} sign /> : <Money value={e.amount} />}
                       </p>
                     </div>
                     {open && (isAdmin || canChange(e)) ? (
@@ -190,7 +284,7 @@ function EntriesInner({ kind }: { kind: Kind }) {
                         ) : null}
                         {canChange(e) ? (
                           <>
-                            <Button size="sm" variant="ghost" icon={<Pencil className="size-4" />} onClick={() => setEditing(e)} aria-label={t.common.edit}>
+                            <Button size="sm" variant="ghost" icon={<Pencil className="size-4" />} onClick={() => setEditing({ entry: e, type: e.type ?? "DEPOSIT" })} aria-label={t.common.edit}>
                               <span className="sm:sr-only">{t.common.edit}</span>
                             </Button>
                             <Button size="sm" variant="ghost" className="text-due" icon={<Trash2 className="size-4" />} onClick={() => act(e, "delete")} aria-label={t.common.delete}>
@@ -211,7 +305,11 @@ function EntriesInner({ kind }: { kind: Kind }) {
       {editing ? (
         <EntryForm
           kind={kind}
-          entry={editing === "new" ? null : editing}
+          entry={editing.entry}
+          initialType={editing.type}
+          initialMember={editing.memberId}
+          initialAmount={editing.amount}
+          allEntries={entries}
           onClose={() => setEditing(null)}
           onSaved={(status) => {
             setEditing(null);
@@ -279,8 +377,26 @@ function RejectDialog({ entry, onClose, onDone }: { entry: Entry | null; onClose
   );
 }
 
-function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry | null; onClose: () => void; onSaved: (status: string) => void }) {
-  const { t } = useI18n();
+function EntryForm({
+  kind,
+  entry,
+  initialType,
+  initialMember,
+  initialAmount,
+  allEntries,
+  onClose,
+  onSaved,
+}: {
+  kind: Kind;
+  entry: Entry | null;
+  initialType: MoneyType;
+  initialMember?: string;
+  initialAmount?: string;
+  allEntries: Entry[];
+  onClose: () => void;
+  onSaved: (status: string) => void;
+}) {
+  const { t, fmt } = useI18n();
   const errText = useErrorText();
   const { messId, month, detail, isAdmin } = useMess();
   const config = useSWR<{ uploads: boolean }>("/api/config");
@@ -288,9 +404,14 @@ function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry
   const today = dhakaNow().today;
   const defaultDate = month && today >= month.start && today <= month.end ? today : month?.start ?? today;
   const [date, setDate] = useState(entry?.date ?? defaultDate);
-  const [amount, setAmount] = useState(entry ? String(entry.amount) : "");
+  const [amount, setAmount] = useState(entry ? String(entry.amount) : initialAmount ?? "");
   const [text, setText] = useState((kind === "bazar" ? entry?.items : entry?.note) ?? "");
-  const [memberId, setMemberId] = useState(entry?.membershipId ?? detail?.me.membershipId ?? "");
+  const [memberId, setMemberId] = useState(entry?.membershipId ?? (isAdmin && initialMember ? initialMember : detail?.me.membershipId) ?? "");
+  const [type, setType] = useState<MoneyType>(entry?.type ?? initialType);
+  const [overLimit, setOverLimit] = useState<{ balance: number } | null>(null);
+  const refund = kind === "deposit" && type === "REFUND";
+  const balance = summary.data?.members.find((m) => m.membershipId === memberId)?.balance;
+  const room = balance === undefined ? null : refundRoom(balance, allEntries, memberId, entry);
   const [receiptId, setReceiptId] = useState<string | undefined>();
   const [preview, setPreview] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
@@ -316,18 +437,26 @@ function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry
     }
   }
 
-  async function submit(e: React.FormEvent) {
-    e.preventDefault();
+  async function submit(e?: React.FormEvent, force = false) {
+    e?.preventDefault();
     const amt = Number(amount);
     if (!amt || amt <= 0) {
       setError(t.errors.VALIDATION);
       return;
     }
+    // A member can never ask for more than they are owed
+    if (refund && !isAdmin && room !== null && amt > room + 0.005) {
+      setError(room > 0 ? E.refundTooLarge(fmt.money(room)) : E.refundNone);
+      return;
+    }
     setBusy(true);
     setError("");
+    setOverLimit(null);
     const body: Record<string, unknown> = { date, amount: Math.round(amt * 100) / 100 };
     if (kind === "bazar") body.items = text;
     else body.note = text;
+    if (kind === "deposit" && !entry) body.type = type;
+    if (force) body.force = true;
     if (receiptId) body.receiptId = receiptId;
     if (isAdmin && memberId) body.membershipId = memberId;
     try {
@@ -336,15 +465,39 @@ function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry
         : await api<{ entry: Entry }>(`/api/messes/${messId}/months/${month!.id}/${path}`, { method: "POST", body });
       onSaved(r.entry.status);
     } catch (err) {
-      setError(errText(err));
+      const over = refundTooLarge(err);
+      if (over?.canForce) setOverLimit({ balance: over.balance });
+      else if (over) setError(over.available > 0 ? E.refundTooLarge(fmt.money(over.available)) : E.refundNone);
+      else setError(errText(err));
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Modal open onClose={onClose} title={entry ? E.editTitle : kind === "bazar" ? E.addBazar : E.addDeposit}>
+    <Modal open onClose={onClose} title={entry ? E.editTitle : kind === "bazar" ? E.addBazar : refund ? E.addRefund : E.addDeposit}>
       <form id="entry-form" onSubmit={submit} className="flex flex-col gap-4">
+        {kind === "deposit" ? (
+          <Field label={E.typeLabel} hint={refund ? E.typeRefundHint : E.typeDepositHint}>
+            {entry ? (
+              <p className="font-semibold">{refund ? E.refund : E.deposit}</p>
+            ) : (
+              <Segmented
+                value={type}
+                onChange={(v) => {
+                  setType(v);
+                  setOverLimit(null);
+                  setError("");
+                }}
+                className="w-full [&>button]:flex-1"
+                options={[
+                  { value: "DEPOSIT" as MoneyType, label: E.deposit },
+                  { value: "REFUND" as MoneyType, label: E.refund },
+                ]}
+              />
+            )}
+          </Field>
+        ) : null}
         <div className="grid grid-cols-2 gap-3">
           <Field label={t.common.date} htmlFor="e-date">
             <Input id="e-date" type="date" required min={month?.start} max={month?.end} value={date} onChange={(e) => setDate(e.target.value)} />
@@ -364,9 +517,26 @@ function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry
             />
           </Field>
         </div>
+        {refund && room !== null ? (
+          <p className={cx("-mt-2 rounded-xl px-3 py-2 text-[15px]", room > 0 ? "bg-plus-soft text-plus" : "bg-surface-2 text-ink-2")}>
+            {room > 0 ? E.refundAvailable(fmt.money(room)) : E.refundNone}
+            {room > 0 ? (
+              <button type="button" className="ml-2 font-semibold underline underline-offset-2" onClick={() => setAmount(String(room))}>
+                {E.fillFull}
+              </button>
+            ) : null}
+          </p>
+        ) : null}
         {isAdmin ? (
-          <Field label={kind === "bazar" ? E.whoShopped : E.whoPaid} htmlFor="e-member">
-            <Select id="e-member" value={memberId} onChange={(e) => setMemberId(e.target.value)}>
+          <Field label={kind === "bazar" ? E.whoShopped : refund ? E.whoGotBack : E.whoPaid} htmlFor="e-member">
+            <Select
+              id="e-member"
+              value={memberId}
+              onChange={(e) => {
+                setMemberId(e.target.value);
+                setOverLimit(null);
+              }}
+            >
               {(summary.data?.members ?? []).map((m) => (
                 <option key={m.membershipId} value={m.membershipId}>
                   {m.name}
@@ -376,7 +546,7 @@ function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry
           </Field>
         ) : null}
         <Field label={kind === "bazar" ? E.items : <>{t.common.note} <span className="font-normal text-ink-3">({t.common.optional})</span></>} htmlFor="e-text">
-          <Textarea id="e-text" maxLength={kind === "bazar" ? 1000 : 300} placeholder={kind === "bazar" ? E.itemsPh : E.notePh} value={text} onChange={(e) => setText(e.target.value)} />
+          <Textarea id="e-text" maxLength={kind === "bazar" ? 1000 : 300} placeholder={kind === "bazar" ? E.itemsPh : refund ? E.refundPh : E.notePh} value={text} onChange={(e) => setText(e.target.value)} />
         </Field>
         {kind === "bazar" && config.data?.uploads ? (
           <div>
@@ -403,6 +573,21 @@ function EntryForm({ kind, entry, onClose, onSaved }: { kind: Kind; entry: Entry
           <p className="rounded-xl bg-due-soft px-3 py-2 text-due" role="alert">
             {error}
           </p>
+        ) : null}
+        {overLimit ? (
+          <div className="flex flex-col gap-3 rounded-xl border border-due/40 bg-due-soft p-3 text-due" role="alert">
+            <p className="flex gap-2 font-semibold">
+              <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+              {E.refundForceBody(
+                summary.data?.members.find((m) => m.membershipId === memberId)?.name ?? "",
+                fmt.money(Math.max(0, overLimit.balance)),
+                fmt.money(Number(amount) - overLimit.balance),
+              )}
+            </p>
+            <Button type="button" variant="danger" size="sm" className="self-start" loading={busy} onClick={() => submit(undefined, true)}>
+              {E.refundForceOk}
+            </Button>
+          </div>
         ) : null}
         <div className="flex justify-end gap-2 pt-1">
           <Button type="button" variant="outline" onClick={onClose}>
